@@ -1,0 +1,479 @@
+---
+title: "Comparación interactiva de registros de Águila Harpía y Águila Crestada"
+author: "Carlos Ávila y Johanna Chaves"
+format:
+  dashboard:
+    orientation: rows
+server: shiny
+lang: es
+---
+
+```{r}
+#| label:  carga-paquetes
+#| context: setup
+#| warning: false
+#| message: false
+
+library(tidyverse)
+library(DT)
+library(plotly)
+library(sf)
+library(leaflet)
+library(leaflet.extras)
+library(shiny)
+library(bslib)
+library(bsicons)
+```
+
+```{r}
+#| context: data
+#| message: false
+#| warning: false
+
+arpia <- st_read(
+  "Aguila_Arpia.csv",
+  options = c(
+    "X_POSSIBLE_NAMES=decimalLongitude",
+    "Y_POSSIBLE_NAMES=decimalLatitude"
+  ),
+  quiet = TRUE
+)
+
+crestada <- st_read(
+  "Aguila_Crestada.csv",
+  options = c(
+    "X_POSSIBLE_NAMES=decimalLongitude",
+    "Y_POSSIBLE_NAMES=decimalLatitude"
+  ),
+  quiet = TRUE
+)
+
+st_crs(arpia) <- 4326
+st_crs(crestada) <- 4326
+
+arpia$especie <- "Águila Arpía"
+crestada$especie <- "Águila Crestada"
+
+aves <- bind_rows(arpia, crestada)
+
+aves$year <- as.numeric(aves$year)
+
+aves$month[aves$month == ""] <- NA
+aves$month <- as.numeric(aves$month)
+```
+
+## {.sidebar}
+
+```{r}
+checkboxGroupInput(
+  inputId = "especie",
+  label = "Especies",
+  choices = unique(aves$especie),
+  selected = unique(aves$especie)
+)
+
+selectInput(
+  inputId = "pais",
+  label = "País",
+  choices = c("Todos", sort(unique(aves$countryCode))),
+  selected = "Todos"
+)
+
+sliderInput(
+  inputId = "anio",
+  label = "Año",
+  min = 1990,
+  max = 2026,
+  value = c(1990, 2026),
+  step = 1,
+  sep = ""
+)
+
+sliderInput(
+  inputId = "mes",
+  label = "Mes",
+  min = 1,
+  max = 12,
+  value = c(1,12),
+  step = 1
+)
+```
+
+
+#
+
+## Row {height=20%}
+
+
+```{r}
+#| label: registros-salida
+uiOutput("vb_registros")
+```
+
+
+```{r}
+#| label: especies-salida
+uiOutput("vb_especies")
+```
+
+
+```{r}
+#| label: paises-salida
+uiOutput("vb_paises")
+```
+
+## Row {height=45%}
+
+### Column {width=50%}
+
+```{r}
+leafletOutput(
+  "mapa",
+  height = "420px"
+)
+```
+
+### Column {width=25%}
+
+```{r}
+plotlyOutput(
+  "grafico1",
+  height = "420px"
+)
+```
+
+### Column {width=25%}
+
+```{r}
+plotlyOutput(
+  "grafico2",
+  height = "420px"
+)
+```
+
+## Row {height=35%}
+```{r}
+DTOutput("tabla")
+```
+
+```{r}
+#| label: servidor
+#| context: server
+
+
+datos_filtrados <- reactive({
+
+  datos <- aves
+
+  
+  # Filtro por especie
+  
+
+  if (length(input$especie) == 0) {
+
+    datos <- datos[0, ]
+
+  } else {
+
+    datos <- datos |>
+      filter(especie %in% input$especie)
+
+  }
+
+  
+  # Filtro por país
+  
+
+  if (input$pais != "Todos") {
+
+    datos <- datos |>
+      filter(countryCode == input$pais)
+
+  }
+
+ 
+  # Filtro por año
+ 
+
+  datos <- datos |>
+    filter(
+      !is.na(year),
+      year >= input$anio[1],
+      year <= input$anio[2]
+    )
+
+  
+  # Filtro por mes
+
+
+  datos <- datos |>
+    filter(
+      is.na(month) |
+      (
+        month >= input$mes[1] &
+        month <= input$mes[2]
+      )
+    )
+
+  datos
+
+})
+
+output$vb_registros <- renderUI({
+
+  value_box(
+    title = "Registros",
+    value = nrow(datos_filtrados()),
+    showcase = bsicons::bs_icon("geo-alt-fill"),
+    theme = "primary"
+  )
+
+})
+
+output$vb_especies <- renderUI({
+
+  value_box(
+    title = "Especies",
+    value = n_distinct(datos_filtrados()$especie),
+    showcase = bsicons::bs_icon("diagram-3"),
+    theme = "success"
+  )
+
+})
+
+output$vb_paises <- renderUI({
+
+  value_box(
+    title = "Países",
+    value = n_distinct(datos_filtrados()$countryCode),
+    showcase = bsicons::bs_icon("globe-americas"),
+    theme = "warning"
+  )
+
+})
+
+output$mapa <- renderLeaflet({
+
+  datos <- datos_filtrados()
+
+  leaflet(data = datos) |>
+
+    addProviderTiles(
+      providers$OpenStreetMap,
+      group = "OpenStreetMap"
+    ) |>
+
+    addProviderTiles(
+      providers$Esri.WorldImagery,
+      group = "Imagen satelital"
+    ) |>
+
+    addCircleMarkers(
+      lng = ~decimalLongitude,
+      lat = ~decimalLatitude,
+      radius = 5,
+      stroke = FALSE,
+      fillOpacity = 0.8,
+      color = ~ifelse(
+        especie == "Águila Arpía",
+        "#1B9E77",
+        "#D95F02"
+      ),
+      popup = ~paste0(
+        "<b>Especie:</b> ", especie,
+        "<br><b>País:</b> ", countryCode,
+        "<br><b>Año:</b> ", year,
+        "<br><b>Mes:</b> ", month,
+        "<br><b>Localidad:</b> ", locality
+      ),
+      clusterOptions = markerClusterOptions(),
+      group = "Registros"
+    ) |>
+
+    addLegend(
+      position = "bottomright",
+      colors = c("#1B9E77", "#D95F02"),
+      labels = c(
+        "Águila Arpía",
+        "Águila Crestada"
+      ),
+      title = "Especie"
+    ) |>
+
+    addLayersControl(
+      baseGroups = c(
+        "OpenStreetMap",
+        "Imagen satelital"
+      ),
+      overlayGroups = c(
+        "Registros"
+      ),
+      options = layersControlOptions(
+        collapsed = FALSE
+      )
+    ) |>
+
+    addScaleBar(
+      position = "bottomleft"
+    )
+
+})
+
+output$grafico1 <- renderPlotly({
+
+  datos <- datos_filtrados() |>
+    st_drop_geometry() |>
+    filter(
+      !is.na(year),
+      year >= 1990,
+      year <= 2026
+    ) |>
+    count(year, especie)
+
+  g <- ggplot(
+    datos,
+    aes(
+      x = factor(year),
+      y = n,
+      fill = especie,
+      text = paste0(
+        "Año: ", year,
+        "<br>Especie: ", especie,
+        "<br>Registros: ", n
+      )
+    )
+  ) +
+    geom_col(position = "dodge") +
+    scale_fill_manual(
+      values = c(
+        "Águila Arpía" = "#1B9E77",
+        "Águila Crestada" = "#D95F02"
+      )
+    ) +
+    labs(
+      title = "Registros por año",
+      x = "Año",
+      y = "Cantidad de registros",
+      fill = "Especie"
+    ) +
+    theme_minimal() +
+scale_x_discrete(
+  breaks = c(
+    1990,
+    1995,
+    2000,
+    2005,
+    2010,
+    2015,
+    2020,
+    2026
+  ) |> as.character()
+) +
+theme(
+  plot.title = element_text(
+    face = "bold",
+    hjust = 0.5,
+    size = 16
+  ),
+  axis.title = element_text(face = "bold"),
+  axis.text.x = element_text(angle = 45, hjust = 1)
+) +
+    
+    theme(
+  plot.title = element_text(
+    face = "bold",
+    hjust = 0.5
+  )
+)
+
+  ggplotly(g, tooltip = "text")
+
+})
+
+output$grafico2 <- renderPlotly({
+
+  datos <- datos_filtrados() |>
+    st_drop_geometry() |>
+    count(especie)
+
+  g <- ggplot(
+    datos,
+    aes(
+      x = especie,
+      y = n,
+      fill = especie,
+      text = paste0(
+        "<b>Especie:</b> ", especie,
+        "<br><b>Registros:</b> ", n
+      )
+    )
+  ) +
+    geom_col(width = 0.45) +
+    scale_fill_manual(values = c(
+      "Águila Arpía" = "#1B9E77",
+      "Águila Crestada" = "#D95F02"
+    )) +
+    labs(
+      title = "Comparación de registros entre especies",
+      x = "Especie",
+      y = "Número de registros"
+    ) +
+    theme_minimal() +
+    theme(
+      legend.position = "none",
+      plot.title = element_text(
+        face = "bold",
+        hjust = 0.5,
+        size = 16
+      ),
+      axis.title = element_text(face = "bold"),
+      axis.text = element_text(size = 11)
+    )
+
+  ggplotly(g, tooltip = "text") |>
+    config(displayModeBar = FALSE)
+
+})
+
+output$tabla <- renderDT({
+
+  datos_filtrados() |>
+    st_drop_geometry() |>
+    select(
+      especie,
+      countryCode,
+      locality,
+      year,
+      month,
+      decimalLatitude,
+      decimalLongitude
+    ) |>
+    datatable(
+      colnames = c(
+        "Especie",
+        "País",
+        "Localidad",
+        "Año",
+        "Mes",
+        "Latitud",
+        "Longitud"
+      ),
+      rownames = FALSE,
+      options = list(
+        pageLength = 10,
+        scrollX = TRUE
+      )
+    )
+
+})
+```
+
+
+
+
+
+
+
+
+
+
